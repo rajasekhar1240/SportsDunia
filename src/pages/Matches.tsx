@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Plus, Calendar, MapPin, Trophy, X, Trash2 } from 'lucide-react';
-import { loadSharedAppData, saveSharedAppData, type SharedMatch, type SharedPlayer } from '@/lib/sharedData';
+import { loadSharedAppData, saveSharedAppData, subscribeToSharedAppData, type SharedMatch, type SharedPlayer } from '@/lib/sharedData';
 
 interface Match {
   id: string;
@@ -43,9 +43,16 @@ const statusColors = {
 };
 
 const statusCardClasses = {
-  'completed': 'border-2 border-violet-200 bg-gradient-to-br from-violet-50 via-white to-flickr-100 shadow-[0_10px_30px_-12px_rgba(139,92,246,0.35)]',
+  'completed': 'border-2 border-violet-200 bg-gradient-to-br from-violet-50 via-white to-fuchsia-100 shadow-[0_10px_30px_-12px_rgba(139,92,246,0.35)]',
   'in-progress': 'border-2 border-sky-200 bg-gradient-to-br from-sky-50 via-white to-cyan-100 shadow-[0_10px_30px_-12px_rgba(14,165,233,0.3)]',
 };
+
+const matchCardAccentClasses = [
+  'bg-gradient-to-br from-violet-50 via-white to-fuchsia-100 shadow-[0_10px_30px_-12px_rgba(139,92,246,0.32)]',
+  'bg-gradient-to-br from-sky-50 via-white to-cyan-100 shadow-[0_10px_30px_-12px_rgba(14,165,233,0.28)]',
+  'bg-gradient-to-br from-emerald-50 via-white to-lime-100 shadow-[0_10px_30px_-12px_rgba(16,185,129,0.28)]',
+  'bg-gradient-to-br from-amber-50 via-white to-yellow-100 shadow-[0_10px_30px_-12px_rgba(245,158,11,0.28)]',
+];
 
 /* ── Fireworks Overlay ───────────────────────────────────── */
 const PARTICLE_COLORS = [
@@ -130,20 +137,20 @@ export const Matches: React.FC = () => {
   const [autoSelectedPlayers, setAutoSelectedPlayers] = useState<string[]>([]);
   const [editMatchId, setEditMatchId] = useState<string | null>(null);
   const [modalStep, setModalStep] = useState<1 | 2>(1);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [celebrationTeam, setCelebrationTeam] = useState<{ side: 'A' | 'B'; name: string } | null>(null);
   const onCelebrationDone = useCallback(() => setCelebrationTeam(null), []);
 
   useEffect(() => {
-    const syncData = async () => {
-      setIsLoading(true);
-      const data = await loadSharedAppData();
+    setIsLoading(true);
+    const unsubscribe = subscribeToSharedAppData((data) => {
       setMatches(data.matches as Match[]);
       setAllPlayers(data.players as SharedPlayer[]);
       setAvailablePlayers((data.players as SharedPlayer[]).filter((p) => p.status === 'active'));
       setIsLoading(false);
-    };
+    });
 
-    void syncData();
+    return () => unsubscribe();
   }, [refreshKey]);
 
   useEffect(() => {
@@ -222,10 +229,10 @@ export const Matches: React.FC = () => {
   const manualTeamBPlayers = availablePlayers;
   const teamAName = matchType === 'singles'
     ? formData.player1 || 'Player 1'
-    : [formData.player1, player1b].filter(Boolean).join(' & ') || autoTeamA || 'Player 1';
+    : [formData.player1, player1b].filter(Boolean).join(' & ') || autoTeamA || 'Team A';
   const teamBName = matchType === 'singles'
     ? formData.player2 || 'Player 2'
-    : [formData.player2, player2b].filter(Boolean).join(' & ') || autoTeamB || 'Player 2';
+    : [formData.player2, player2b].filter(Boolean).join(' & ') || autoTeamB || 'Team B';
   const editTeamA = matchType === 'doubles'
     ? (teamCreationMode === 'auto' ? autoTeamA : `${formData.player1}${player1b ? ` & ${player1b}` : ''}`)
     : formData.player1;
@@ -234,10 +241,14 @@ export const Matches: React.FC = () => {
     : formData.player2;
   const scoreTeamAName = matchType === 'singles'
     ? formData.player1 || 'Select player'
-    : teamAName || 'Select players';
+    : teamCreationMode === 'auto'
+      ? (autoTeamA || 'Team A')
+      : ([formData.player1, player1b].filter(Boolean).join(' & ') || 'Team A');
   const scoreTeamBName = matchType === 'singles'
     ? formData.player2 || 'Select player'
-    : teamBName || 'Select players';
+    : teamCreationMode === 'auto'
+      ? (autoTeamB || 'Team B')
+      : ([formData.player2, player2b].filter(Boolean).join(' & ') || 'Team B');
 
   const handleScoreChange = (side: 'A' | 'B', value: string) => {
     setFormData((prev) => {
@@ -303,7 +314,16 @@ export const Matches: React.FC = () => {
       return true;
     })
     .slice()
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .sort((a, b) => {
+      const aTime = Number.parseInt(a.id, 10);
+      const bTime = Number.parseInt(b.id, 10);
+
+      if (!Number.isNaN(aTime) && !Number.isNaN(bTime) && aTime !== bTime) {
+        return bTime - aTime;
+      }
+
+      return b.date.localeCompare(a.date);
+    });
 
   const getScoreDisplay = (score?: string) => {
     if (!score) return null;
@@ -318,36 +338,45 @@ export const Matches: React.FC = () => {
 
   const handleAddMatch = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+
     if (matchType === 'singles') {
       if (formData.player1.trim() === '' || formData.player2.trim() === '' || formData.date === '') {
         alert('Please fill in all required fields');
+        setIsSubmitting(false);
         return;
       }
 
       if (formData.player1 === formData.player2) {
         alert('Player 1 and Player 2 cannot be the same');
+        setIsSubmitting(false);
         return;
       }
     } else {
       if (teamCreationMode === 'auto') {
         if (autoSelectedPlayers.length !== 4 || !formData.date) {
           alert('Please select four players and a date');
+          setIsSubmitting(false);
           return;
         }
         const uniquePlayers = new Set(autoSelectedPlayers);
         if (uniquePlayers.size !== 4) {
           alert('All selected players must be different');
+          setIsSubmitting(false);
           return;
         }
       } else {
         if (!formData.player1 || !player1b || !formData.player2 || !player2b || !formData.date) {
           alert('Please select two players for each team and a date');
+          setIsSubmitting(false);
           return;
         }
         const all = [formData.player1, player1b, formData.player2, player2b];
         const unique = new Set(all);
         if (unique.size !== 4) {
           alert('All four players in a doubles match must be different');
+          setIsSubmitting(false);
           return;
         }
       }
@@ -390,26 +419,45 @@ export const Matches: React.FC = () => {
     } else {
       updated = [newMatch, ...latestMatches];
     }
+
+    const resetForm = () => {
+      setFormData({
+        player1: '',
+        player2: '',
+        scoreA: '',
+        scoreB: '',
+        date: new Date().toISOString().slice(0, 10),
+        venue: '',
+        status: 'in-progress',
+        winner: '',
+      });
+      setPlayer1b('');
+      setPlayer2b('');
+      setEditMatchId(null);
+    };
+
     setMatches(updated);
-    const saved = await saveSharedAppData({ players: latestPlayers as SharedPlayer[], matches: updated as SharedMatch[] });
-    setMatches(saved.matches as Match[]);
-    setAllPlayers(saved.players as SharedPlayer[]);
-    setAvailablePlayers((saved.players as SharedPlayer[]).filter((p) => p.status === 'active'));
-    setRefreshKey((prev) => prev + 1);
-    setFormData({
-      player1: '',
-      player2: '',
-      scoreA: '',
-      scoreB: '',
-      date: new Date().toISOString().slice(0, 10),
-      venue: '',
-      status: 'in-progress',
-      winner: '',
-    });
-    setPlayer1b('');
-    setPlayer2b('');
-    setEditMatchId(null);
     setIsModalOpen(false);
+    resetForm();
+
+    void saveSharedAppData({ players: latestPlayers as SharedPlayer[], matches: updated as SharedMatch[] })
+      .then((saved) => {
+        setMatches(saved.matches as Match[]);
+        setAllPlayers(saved.players as SharedPlayer[]);
+        setAvailablePlayers((saved.players as SharedPlayer[]).filter((p) => p.status === 'active'));
+        setRefreshKey((prev) => prev + 1);
+      })
+      .catch(() => {
+        setMatches(latestMatches);
+        setAllPlayers(latestPlayers);
+        setAvailablePlayers(latestPlayers.filter((p) => p.status === 'active'));
+        setIsModalOpen(true);
+        resetForm();
+        alert('Could not save the match. Please try again.');
+      })
+      .finally(() => {
+        setIsSubmitting(false);
+      });
   };
 
   const handleDeleteMatch = (id: string) => {
@@ -424,9 +472,7 @@ export const Matches: React.FC = () => {
 
   return (
     <div className="p-4 pb-24 md:ml-64 md:pb-4">
-      {/* Header */}
-        <div className="flex items-center justify-between mb-6">
-        <div />
+      <div className="sticky top-3 z-30 mb-4 flex w-full flex-col items-start gap-2 rounded-xl bg-white/90 p-2 shadow-sm backdrop-blur">
         <button
           onClick={() => {
             void loadSharedAppData().then((data) => {
@@ -450,14 +496,15 @@ export const Matches: React.FC = () => {
             setModalStep(1);
             setIsModalOpen(true);
           }}
-          className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 transition-colors"
+          className="ml-auto rounded-lg bg-blue-600 px-4 py-2 text-white shadow-lg transition-colors hover:bg-blue-700"
         >
-          <Plus className="w-5 h-5" />
-          New Match
+          <span className="flex items-center gap-2">
+            <Plus className="h-5 w-5" />
+            New Match
+          </span>
         </button>
-      </div>
 
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-start gap-2">
           {(['all', 'in-progress', 'completed'] as const).map((filter) => (
             <button
               key={filter}
@@ -473,6 +520,7 @@ export const Matches: React.FC = () => {
             </button>
           ))}
         </div>
+      </div>
 
       {playerFilter && (
         <div className="mb-4 rounded-lg border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-700">
@@ -489,9 +537,12 @@ export const Matches: React.FC = () => {
         </div>
       ) : (
         <>
-          <div className="space-y-4">
-            {filteredMatches.map((match) => (
-              <div key={match.id} className={`rounded-2xl border p-4 transition-all hover:-translate-y-0.5 hover:shadow-lg ${statusCardClasses[match.status]}`}>
+          <div className="max-h-[calc(100vh-240px)] overflow-y-auto pr-1">
+            <div className="space-y-4">
+              {filteredMatches.map((match, index) => {
+                const accentClass = matchCardAccentClasses[index % matchCardAccentClasses.length];
+                return (
+                  <div key={match.id} className={`rounded-2xl border p-4 transition-all hover:-translate-y-0.5 hover:shadow-lg ${statusCardClasses[match.status]} ${accentClass}`}>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-4 min-w-0">
                     <div className="text-sm text-gray-500 whitespace-nowrap">
@@ -579,11 +630,12 @@ export const Matches: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
+                </div>
+                );
+              })}
+            </div>
 
-          {!isLoading && filteredMatches.length === 0 && (
+            {!isLoading && filteredMatches.length === 0 && (
             <div className="text-center py-12">
               <Trophy className="w-12 h-12 text-gray-400 mx-auto mb-4" />
               <p className="text-gray-600 mb-4">No matches found</p>
@@ -604,7 +656,8 @@ export const Matches: React.FC = () => {
                 Create your first match →
               </button>
             </div>
-          )}
+            )}
+          </div>
 
           {/* Modal */}
       {isModalOpen && (
@@ -632,7 +685,7 @@ export const Matches: React.FC = () => {
                           setTeamCreationMode('manual');
                           setAutoSelectedPlayers([]);
                         }}
-                        className={`px-3 py-1 rounded-md ${matchType === 'singles' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}
+                        className={`rounded-full border px-4 py-2 text-sm font-semibold transition-colors ${matchType === 'singles' ? 'border-green-600 bg-green-600 text-white shadow-sm' : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'}`}
                       >
                         Singles
                       </button>
@@ -643,7 +696,7 @@ export const Matches: React.FC = () => {
                           setTeamCreationMode('manual');
                           setAutoSelectedPlayers([]);
                         }}
-                        className={`px-3 py-1 rounded-md ${matchType === 'doubles' ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}
+                        className={`rounded-full border px-4 py-2 text-sm font-semibold transition-colors ${matchType === 'doubles' ? 'border-green-600 bg-green-600 text-white shadow-sm' : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'}`}
                       >
                         Doubles
                       </button>
@@ -660,7 +713,24 @@ export const Matches: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setModalStep(2)}
+                      onClick={() => {
+                        if (matchType === 'doubles' && teamCreationMode === 'auto') {
+                          const activePlayers = availablePlayers.map((p) => p.name);
+                          if (activePlayers.length === 4) {
+                            const shuffled = shufflePlayers(activePlayers);
+                            setAutoSelectedPlayers(shuffled);
+                            setFormData({ ...formData, player1: shuffled[0], player2: shuffled[2] });
+                            setPlayer1b(shuffled[1]);
+                            setPlayer2b(shuffled[3]);
+                          } else {
+                            setAutoSelectedPlayers([]);
+                            setFormData({ ...formData, player1: '', player2: '' });
+                            setPlayer1b('');
+                            setPlayer2b('');
+                          }
+                        }
+                        setModalStep(2);
+                      }}
                       className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
                     >
                       Next
@@ -681,8 +751,12 @@ export const Matches: React.FC = () => {
                               setFormData({ ...formData, player1: '', player2: '' });
                               setPlayer1b('');
                               setPlayer2b('');
+                              setAutoSelectedPlayers([]);
                             } else {
                               setAutoSelectedPlayers([]);
+                              setFormData({ ...formData, player1: '', player2: '' });
+                              setPlayer1b('');
+                              setPlayer2b('');
                             }
                           }}
                           className={`px-3 py-1 rounded-md ${teamCreationMode === mode ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}
@@ -698,44 +772,58 @@ export const Matches: React.FC = () => {
                     <></>
                   ) : matchType === 'singles' ? (
                 <>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">Team A *</label>
+                  <div className="rounded-2xl border border-blue-100 bg-blue-50/70 p-3">
+                    <div className="mb-3 flex justify-center">
+                      <span className="rounded-full bg-blue-600 px-4 py-1.5 text-sm font-semibold text-white shadow-sm">Player 1</span>
+                    </div>
                     <div className="grid grid-cols-2 gap-3 pb-2 sm:grid-cols-2">
-                      {availablePlayers.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => setFormData({ ...formData, player1: p.name })}
-                          className={`flex items-center justify-start gap-2 rounded-lg border px-3 py-3 text-left ${formData.player1 === p.name ? 'border-blue-600 bg-blue-50' : 'border-gray-200 bg-white'}`}
-                        >
-                          {p.photoURL ? <img src={p.photoURL} className="h-8 w-8 rounded-full object-cover" /> : <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100">👤</div>}
-                          <span className="text-sm">{p.name}</span>
-                        </button>
-                      ))}
+                      {availablePlayers.map((p) => {
+                        const disabled = formData.player2 === p.name;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => setFormData({ ...formData, player1: p.name })}
+                            className={`flex items-center justify-start gap-2 rounded-lg border px-3 py-3 text-left ${formData.player1 === p.name ? 'border-blue-600 bg-blue-50' : 'border-gray-200 bg-white'} ${disabled ? 'cursor-not-allowed opacity-50' : ''}`}
+                          >
+                            {p.photoURL ? <img src={p.photoURL} className="h-8 w-8 rounded-full object-cover" /> : <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100">👤</div>}
+                            <span className="text-sm">{p.name}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">Team B *</label>
+                  <div className="mt-3 rounded-2xl border border-rose-100 bg-rose-50/70 p-3">
+                    <div className="mb-3 flex justify-center">
+                      <span className="rounded-full bg-rose-600 px-4 py-1.5 text-sm font-semibold text-white shadow-sm">Player 2</span>
+                    </div>
                     <div className="grid grid-cols-2 gap-3 pb-2 sm:grid-cols-2">
-                      {availablePlayers.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => setFormData({ ...formData, player2: p.name })}
-                          className={`flex items-center justify-start gap-2 rounded-lg border px-3 py-3 text-left ${formData.player2 === p.name ? 'border-blue-600 bg-blue-50' : 'border-gray-200 bg-white'}`}
-                        >
-                          {p.photoURL ? <img src={p.photoURL} className="h-8 w-8 rounded-full object-cover" /> : <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100">👤</div>}
-                          <span className="text-sm">{p.name}</span>
-                        </button>
-                      ))}
+                      {availablePlayers.map((p) => {
+                        const disabled = formData.player1 === p.name;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => setFormData({ ...formData, player2: p.name })}
+                            className={`flex items-center justify-start gap-2 rounded-lg border px-3 py-3 text-left ${formData.player2 === p.name ? 'border-rose-600 bg-rose-50' : 'border-gray-200 bg-white'} ${disabled ? 'cursor-not-allowed opacity-50' : ''}`}
+                          >
+                            {p.photoURL ? <img src={p.photoURL} className="h-8 w-8 rounded-full object-cover" /> : <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100">👤</div>}
+                            <span className="text-sm">{p.name}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </>
               ) : teamCreationMode === 'manual' ? (
                 <>
-                  <div className="rounded-lg border border-gray-200 p-4 mb-4">
-                    <div className="mb-3 text-sm font-medium text-gray-700">Team A</div>
+                  <div className="mb-4 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-3">
+                    <div className="mb-3 flex justify-center">
+                      <span className="rounded-full bg-indigo-600 px-4 py-1.5 text-sm font-semibold text-white shadow-sm">Team A</span>
+                    </div>
                     <div className="grid grid-cols-2 gap-3 pb-2 sm:grid-cols-2">
                       {manualTeamAPlayers.map((p) => {
                         const disabled = p.name === formData.player2 || p.name === player2b;
@@ -751,7 +839,7 @@ export const Matches: React.FC = () => {
                               else if (!formData.player1) setFormData({ ...formData, player1: p.name });
                               else if (!player1b) setPlayer1b(p.name);
                             }}
-                            className={`flex items-center justify-start gap-2 rounded-lg border px-3 py-3 text-left ${formData.player1 === p.name || player1b === p.name ? 'border-blue-600 bg-blue-50' : 'border-gray-200 bg-white'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            className={`flex items-center justify-start gap-2 rounded-lg border px-3 py-3 text-left ${formData.player1 === p.name || player1b === p.name ? 'border-indigo-600 bg-indigo-100' : 'border-gray-200 bg-white'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
                           >
                             {p.photoURL ? <img src={p.photoURL} className="h-8 w-8 rounded-full object-cover" /> : <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100">👤</div>}
                             <span className="text-sm">{p.name}</span>
@@ -761,8 +849,10 @@ export const Matches: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="rounded-lg border border-gray-200 p-4 mb-4">
-                    <div className="mb-3 text-sm font-medium text-gray-700">Team B</div>
+                  <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-3">
+                    <div className="mb-3 flex justify-center">
+                      <span className="rounded-full bg-rose-600 px-4 py-1.5 text-sm font-semibold text-white shadow-sm">Team B</span>
+                    </div>
                     <div className="grid grid-cols-2 gap-3 pb-2 sm:grid-cols-2">
                       {manualTeamBPlayers.map((p) => {
                         const disabled = p.name === formData.player1 || p.name === player1b;
@@ -778,7 +868,7 @@ export const Matches: React.FC = () => {
                               else if (!formData.player2) setFormData({ ...formData, player2: p.name });
                               else if (!player2b) setPlayer2b(p.name);
                             }}
-                            className={`flex items-center justify-start gap-2 rounded-lg border px-3 py-3 text-left ${formData.player2 === p.name || player2b === p.name ? 'border-blue-600 bg-blue-50' : 'border-gray-200 bg-white'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            className={`flex items-center justify-start gap-2 rounded-lg border px-3 py-3 text-left ${formData.player2 === p.name || player2b === p.name ? 'border-rose-600 bg-rose-100' : 'border-gray-200 bg-white'} ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
                           >
                             {p.photoURL ? <img src={p.photoURL} className="h-8 w-8 rounded-full object-cover" /> : <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100">👤</div>}
                             <span className="text-sm">{p.name}</span>
@@ -790,8 +880,7 @@ export const Matches: React.FC = () => {
                 </>
               ) : (
                 <>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-2">Select 4 players</label>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3">
                     <div className="grid grid-cols-2 gap-3 pb-2 sm:grid-cols-2">
                       {availablePlayers.map((p) => {
                         const selected = autoSelectedPlayers.includes(p.name);
@@ -809,7 +898,7 @@ export const Matches: React.FC = () => {
                                 return next.length === 4 ? shufflePlayers(next) : next;
                               });
                             }}
-                            className={`flex items-center justify-start gap-2 rounded-lg border px-3 py-3 text-left ${selected ? 'border-blue-600 bg-blue-50' : 'border-gray-200 bg-white'}`}
+                            className={`flex items-center justify-start gap-2 rounded-lg border px-3 py-3 text-left shadow-sm ${selected ? 'border-indigo-600 bg-indigo-100 ring-2 ring-indigo-200' : 'border-gray-200 bg-white'}`}
                           >
                             {p.photoURL ? <img src={p.photoURL} className="h-8 w-8 rounded-full object-cover" /> : <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-100">👤</div>}
                             <span className="text-sm">{p.name}</span>
@@ -865,9 +954,10 @@ export const Matches: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+                  disabled={isSubmitting}
+                  className={`flex-1 px-4 py-2 rounded-lg transition-colors ${isSubmitting ? 'cursor-not-allowed bg-blue-400' : 'bg-blue-600 text-white hover:bg-blue-700'}`}
                 >
-                  {editMatchId ? 'Save Match' : 'Create Match'}
+                  {isSubmitting ? (editMatchId ? 'Saving...' : 'Creating...') : (editMatchId ? 'Save Match' : 'Create Match')}
                 </button>
               </div>
             </>

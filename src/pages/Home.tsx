@@ -14,26 +14,23 @@ import {
   Clock,
   MapPin
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { loadSharedAppData, type SharedMatch, type SharedPlayer } from '@/lib/sharedData';
+import { subscribeToSharedAppData, type SharedMatch, type SharedPlayer } from '@/lib/sharedData';
 import { motion } from 'framer-motion';
 
 const splitTeam = (team: string) => team.split(' & ').map((name) => name.trim()).filter(Boolean);
 
 export const Home: React.FC = () => {
   const { user } = useAuth();
-  const navigate = useNavigate();
   const [matches, setMatches] = useState<SharedMatch[]>([]);
   const [players, setPlayers] = useState<SharedPlayer[]>([]);
 
   useEffect(() => {
-    const syncData = async () => {
-      const data = await loadSharedAppData();
+    const unsubscribe = subscribeToSharedAppData((data) => {
       setMatches(data.matches as SharedMatch[]);
       setPlayers(data.players || []);
-    };
+    });
 
-    void syncData();
+    return () => unsubscribe();
   }, []);
 
   const getPlayerDetails = (nameStr: string) => {
@@ -158,6 +155,7 @@ export const Home: React.FC = () => {
       const winnerTeam = splitTeam(lm.winner || '');
       const isTeamAWinner = winnerTeam.join(' & ') === teamA.join(' & ');
       const opponent = isTeamAWinner ? lm.player2 : lm.player1;
+      const losingTeam = isTeamAWinner ? splitTeam(lm.player2) : splitTeam(lm.player1);
 
       latestMatchInfo = {
         id: lm.id,
@@ -166,6 +164,8 @@ export const Home: React.FC = () => {
         score: lm.score || 'No score',
         date: lm.date,
         venue: lm.venue || '',
+        wins: winnerTeam.length,
+        losses: losingTeam.length,
       };
     }
 
@@ -196,33 +196,6 @@ export const Home: React.FC = () => {
       activePercentage: `${activePercentage}%`
     };
   }, [players, matches]);
-
-  const cards = [
-    {
-      icon: Users,
-      label: 'Players',
-      path: '/players',
-      color: 'from-blue-500 to-blue-600',
-    },
-    {
-      icon: Activity,
-      label: 'Matches',
-      path: '/matches',
-      color: 'from-purple-500 to-purple-600',
-    },
-    {
-      icon: BarChart3,
-      label: 'Analytics',
-      path: '/analytics',
-      color: 'from-green-500 to-green-600',
-    },
-    {
-      icon: Trophy,
-      label: 'Leaderboard',
-      path: '/leaderboard',
-      color: 'from-yellow-500 to-yellow-600',
-    },
-  ];
 
   const renderAvatarGroup = (namesStr: string, sizeClass = "w-12 h-12 text-sm border-2") => {
     const playersInfo = getPlayerDetails(namesStr);
@@ -277,7 +250,7 @@ export const Home: React.FC = () => {
   return (
     <div className="p-4 pb-24 md:ml-64 md:pb-4 min-h-screen bg-gray-50/50">
       {/* Header */}
-      <div className="mb-4">
+      <div className="mb-4 flex items-center justify-between gap-3">
         <h1 className="text-2xl font-extrabold text-gray-900 tracking-tight">
           Hello{user?.displayName ? `, ${user.displayName.split(' ')[0]}` : ''}!
         </h1>
@@ -285,12 +258,6 @@ export const Home: React.FC = () => {
 
       {/* Featured Performers Section */}
       <div className="w-full h-3/4">
-        {/* Featured Performers Header */}
-        <div className="mb-3 flex items-center gap-1.5">
-          <Crown className="h-5 w-5 text-amber-500 animate-pulse" />
-          <h2 className="text-lg font-bold text-gray-900 tracking-tight">Featured Performers</h2>
-        </div>
-
         {/* Featured Players Grid */}
         <motion.div
           variants={containerVariants}
@@ -307,39 +274,48 @@ export const Home: React.FC = () => {
             {/* Decorative background glow */}
             <div className="absolute top-0 right-0 -mr-6 -mt-6 w-20 h-20 bg-violet-500/15 rounded-full blur-xl pointer-events-none" />
             
-            <div className="flex justify-between items-start mb-3">
-              <span className="inline-flex items-center gap-1 bg-indigo-500/20 border border-indigo-400/20 text-indigo-200 text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider">
+            <div className="mb-3 flex items-start justify-between gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full border border-indigo-400/20 bg-indigo-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-indigo-200">
                 <Zap className="h-3 w-3 text-indigo-400" />
-                Player of the Match
+                Player of the Day
               </span>
+              {featuredPlayers.match ? (
+                <div className="flex min-w-0 items-center">
+                  {renderAvatarGroup(featuredPlayers.match.winner, "h-7 w-7 text-[9px] border-[1px]")}
+                </div>
+              ) : null}
             </div>
 
             {featuredPlayers.match ? (
-              <div className="flex flex-col h-full justify-between">
+              <div className="flex h-full flex-col justify-between">
                 <div>
-                  <div className="flex items-center gap-3 mb-3">
-                    {renderAvatarGroup(featuredPlayers.match.winner, "w-10 h-10 text-xs border-[1.5px]")}
-                    <div className="flex flex-col gap-0.5 justify-center">
-                      {splitTeam(featuredPlayers.match.winner).map((name, idx) => {
-                        const pDetails = getPlayerDetails(name)[0];
-                        return (
-                          <div key={idx} className="flex items-center gap-1.5">
-                            <span className="text-sm font-extrabold text-white leading-tight tracking-tight">{name}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
 
-                  <div className="space-y-1.5 mt-3 border-t border-white/5 pt-2.5">
-                    <div className="flex items-center gap-1.5 text-[11px] text-indigo-200">
-                      <span className="font-semibold text-white/90">Opponent:</span> {featuredPlayers.match.opponent}
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[11px] text-indigo-200">
-                      <span className="font-semibold text-white/90">Score:</span> 
-                      <span className="bg-white/10 px-1.5 py-0.2 rounded text-white font-mono font-bold text-xs">
-                        {featuredPlayers.match.score}
+                  <div className="mt-3 space-y-2 border-t border-white/5 pt-2.5">
+                    <div className="flex items-center justify-between text-[11px] text-indigo-200">
+                      <span className="font-semibold text-white/90">Day Performance</span>
+                      <span className="rounded bg-white/10 px-1.5 py-0.5 font-semibold text-white">
+                        {featuredPlayers.match.wins ?? 0}W - {featuredPlayers.match.losses ?? 0}L
                       </span>
+                    </div>
+                    <div>
+                      <div className="mb-1 flex items-center justify-between text-[11px] font-semibold">
+                        <span className="text-indigo-100/95">Win Rate</span>
+                        <span className="text-white">
+                          {featuredPlayers.match.wins && featuredPlayers.match.losses !== undefined
+                            ? Math.round((featuredPlayers.match.wins / (featuredPlayers.match.wins + featuredPlayers.match.losses)) * 100)
+                            : 0}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20 shadow-inner">
+                        <motion.div
+                          initial={{ width: 0 }}
+                          animate={{ width: `${featuredPlayers.match.wins && featuredPlayers.match.losses !== undefined
+                            ? Math.round((featuredPlayers.match.wins / (featuredPlayers.match.wins + featuredPlayers.match.losses)) * 100)
+                            : 0}%` }}
+                          transition={{ duration: 0.8, ease: 'easeOut', delay: 0.2 }}
+                          className="h-full rounded-full bg-white"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -374,29 +350,21 @@ export const Home: React.FC = () => {
             {/* Decorative background glow */}
             <div className="absolute top-0 right-0 -mr-6 -mt-6 w-20 h-20 bg-yellow-300/20 rounded-full blur-xl pointer-events-none" />
 
-            <div className="flex justify-between items-start mb-3">
-              <span className="inline-flex items-center gap-1 bg-amber-600/35 border border-amber-400/20 text-amber-100 text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider">
+            <div className="mb-3 flex items-start justify-between gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/20 bg-amber-600/35 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-100">
                 <Trophy className="h-3 w-3 text-amber-250" />
                 Player of the Week
               </span>
+              {featuredPlayers.week ? (
+                <div className="flex min-w-0 items-center">
+                  {renderAvatarGroup(featuredPlayers.week.name, "h-7 w-7 text-[9px] border-[1px]")}
+                </div>
+              ) : null}
             </div>
 
             {featuredPlayers.week ? (
-              <div className="flex flex-col h-full justify-between">
+              <div className="flex h-full flex-col justify-between">
                 <div>
-                  <div className="flex items-center gap-3 mb-3">
-                    {renderAvatarGroup(featuredPlayers.week.name, "w-10 h-10 text-xs border-[1.5px]")}
-                    <div className="flex flex-col gap-0.5 justify-center">
-                      {splitTeam(featuredPlayers.week.name).map((name, idx) => {
-                        const pDetails = getPlayerDetails(name)[0];
-                        return (
-                          <div key={idx} className="flex items-center gap-1.5">
-                            <span className="text-sm font-extrabold text-white leading-tight tracking-tight">{name}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
 
                   <div className="space-y-2.5 mt-3 border-t border-white/5 pt-2.5">
                     <div className="flex justify-between items-center text-[11px]">
@@ -438,6 +406,62 @@ export const Home: React.FC = () => {
             )}
           </motion.div>
 
+          {/* Card 2: Match of the Day */}
+          <motion.div
+            variants={cardVariants}
+            whileHover={{ y: -4, transition: { duration: 0.2 } }}
+            className="relative overflow-hidden rounded-xl bg-gradient-to-br from-cyan-600 via-sky-700 to-blue-800 p-4 text-white shadow border border-cyan-400/20 transition-all duration-300 hover:shadow-[0_8px_20px_rgba(2,132,199,0.25)]"
+          >
+            <div className="absolute top-0 right-0 -mr-6 -mt-6 w-20 h-20 bg-cyan-400/15 rounded-full blur-xl pointer-events-none" />
+
+            <div className="mb-3 flex items-start justify-between gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full border border-cyan-400/20 bg-cyan-600/35 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-cyan-100">
+                <Activity className="h-3 w-3 text-cyan-200" />
+                Match of the Day
+              </span>
+              {featuredPlayers.match ? (
+                <div className="flex min-w-0 items-center">
+                  {renderAvatarGroup(featuredPlayers.match.winner, "h-7 w-7 text-[9px] border-[1px]")}
+                </div>
+              ) : null}
+            </div>
+
+            {featuredPlayers.match ? (
+              <div className="flex h-full flex-col justify-between">
+                <div className="mt-3 space-y-2 border-t border-white/5 pt-2.5">
+                  <div className="flex items-center justify-between text-[11px] text-cyan-100">
+                    <span className="font-semibold text-white/90">Latest Result</span>
+                    <span className="rounded bg-white/10 px-1.5 py-0.5 font-semibold text-white">
+                      {featuredPlayers.match.score}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-cyan-100">
+                    <span className="font-semibold text-white/90">Opponent:</span>
+                    <span className="truncate">{featuredPlayers.match.opponent}</span>
+                  </div>
+                </div>
+
+                <div className="mt-3 flex items-center justify-between text-[10px] text-cyan-200/90 border-t border-white/5 pt-2">
+                  <span className="flex items-center gap-1 font-medium">
+                    <Clock className="h-3 w-3" />
+                    {featuredPlayers.match.date}
+                  </span>
+                  {featuredPlayers.match.venue && (
+                    <span className="truncate max-w-[120px] flex items-center gap-1">
+                      <MapPin className="h-3 w-3" />
+                      {featuredPlayers.match.venue}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="py-6 text-center text-cyan-100/60 flex flex-col items-center justify-center">
+                <Activity className="h-6 w-6 mb-1.5 stroke-[1.5] text-cyan-200/40" />
+                <p className="text-xs">No match results yet.</p>
+              </div>
+            )}
+          </motion.div>
+
           {/* Card 3: Player of the Month */}
           <motion.div
             variants={cardVariants}
@@ -447,29 +471,21 @@ export const Home: React.FC = () => {
             {/* Decorative background glow */}
             <div className="absolute top-0 right-0 -mr-6 -mt-6 w-20 h-20 bg-emerald-400/15 rounded-full blur-xl pointer-events-none" />
 
-            <div className="flex justify-between items-start mb-3">
-              <span className="inline-flex items-center gap-1 bg-emerald-600/35 border border-emerald-400/20 text-emerald-100 text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider">
+            <div className="mb-3 flex items-start justify-between gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/20 bg-emerald-600/35 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-100">
                 <CalendarDays className="h-3 w-3 text-emerald-205" />
                 Player of the Month
               </span>
+              {featuredPlayers.month ? (
+                <div className="flex min-w-0 items-center">
+                  {renderAvatarGroup(featuredPlayers.month.name, "h-7 w-7 text-[9px] border-[1px]")}
+                </div>
+              ) : null}
             </div>
 
             {featuredPlayers.month ? (
-              <div className="flex flex-col h-full justify-between">
+              <div className="flex h-full flex-col justify-between">
                 <div>
-                  <div className="flex items-center gap-3 mb-3">
-                    {renderAvatarGroup(featuredPlayers.month.name, "w-10 h-10 text-xs border-[1.5px]")}
-                    <div className="flex flex-col gap-0.5 justify-center">
-                      {splitTeam(featuredPlayers.month.name).map((name, idx) => {
-                        const pDetails = getPlayerDetails(name)[0];
-                        return (
-                          <div key={idx} className="flex items-center gap-1.5">
-                            <span className="text-sm font-extrabold text-white leading-tight tracking-tight">{name}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
 
                   <div className="space-y-2.5 mt-3 border-t border-white/5 pt-2.5">
                     <div className="flex justify-between items-center text-[11px]">
@@ -513,45 +529,6 @@ export const Home: React.FC = () => {
         </motion.div>
       </div>
 
-      {/* Quick Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100 transition-all duration-300 hover:shadow-md">
-          <div className="text-3xl font-extrabold text-blue-600 mb-1">{dynamicStats.totalPlayers}</div>
-          <div className="text-gray-500 font-medium text-xs uppercase tracking-wider">Total Players</div>
-        </div>
-        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100 transition-all duration-300 hover:shadow-md">
-          <div className="text-3xl font-extrabold text-purple-600 mb-1">{dynamicStats.totalMatches}</div>
-          <div className="text-gray-500 font-medium text-xs uppercase tracking-wider">Matches Played</div>
-        </div>
-        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100 transition-all duration-300 hover:shadow-md">
-          <div className="text-3xl font-extrabold text-green-600 mb-1">{dynamicStats.matchesThisWeek}</div>
-          <div className="text-gray-500 font-medium text-xs uppercase tracking-wider">Matches This Week</div>
-        </div>
-        <div className="bg-white rounded-xl p-6 shadow-sm border border-gray-100 transition-all duration-300 hover:shadow-md">
-          <div className="text-3xl font-extrabold text-yellow-600 mb-1">{dynamicStats.activePercentage}</div>
-          <div className="text-gray-500 font-medium text-xs uppercase tracking-wider">Active Players</div>
-        </div>
-      </div>
-
-      {/* Quick Actions */}
-      <div className="mb-8">
-        <h2 className="text-xl font-bold text-gray-900 mb-4 tracking-tight">Quick Actions</h2>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {cards.map((card) => {
-            const Icon = card.icon;
-            return (
-              <button
-                key={card.path}
-                onClick={() => navigate(card.path)}
-                className={`bg-gradient-to-br ${card.color} rounded-xl p-6 text-white shadow-sm hover:shadow-md hover:-translate-y-1 transition-all duration-300 flex flex-col items-center text-center`}
-              >
-                <Icon className="w-8 h-8 mb-2 opacity-90" />
-                <div className="font-semibold text-sm">{card.label}</div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
     </div>
   );
 };

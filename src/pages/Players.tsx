@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Edit, Trash2, Users, X, Check, Camera } from 'lucide-react';
-import { loadSharedAppData, saveSharedAppData, type SharedMatch, type SharedPlayer } from '@/lib/sharedData';
+import { saveSharedAppData, subscribeToSharedAppData, type SharedMatch, type SharedPlayer } from '@/lib/sharedData';
 
 interface Player {
   id: string;
@@ -39,17 +39,18 @@ export const Players: React.FC = () => {
   });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const cameraInputRef = React.useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = React.useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    const syncData = async () => {
-      setIsLoading(true);
-      const data = await loadSharedAppData();
+    setIsLoading(true);
+    const unsubscribe = subscribeToSharedAppData((data) => {
       setPlayers(data.players as Player[]);
       setMatches(data.matches as Match[]);
       setIsLoading(false);
-    };
+    });
 
-    void syncData();
+    return () => unsubscribe();
   }, [refreshKey]);
 
   const filteredPlayers = players
@@ -94,34 +95,58 @@ export const Players: React.FC = () => {
       return { ...player, wins, losses, recentResults: recentResults.slice(-5) };
     });
 
+  const updatePlayerNameInMatches = (currentMatches: Match[], oldName: string, newName: string): Match[] => {
+    if (!oldName || !newName || oldName === newName) return currentMatches;
+
+    return currentMatches.map((match) => {
+      const updateTeamName = (value?: string) => {
+        if (!value) return value;
+        const names = value.split(' & ').map((name) => name.trim()).filter(Boolean);
+        const updatedNames = names.map((name) => (name === oldName ? newName : name));
+        return updatedNames.join(' & ');
+      };
+
+      return {
+        ...match,
+        player1: updateTeamName(match.player1),
+        player2: updateTeamName(match.player2),
+        winner: updateTeamName(match.winner),
+      };
+    });
+  };
+
   const handleAddPlayer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
 
+    setIsSaving(true);
+
     const trimmedName = formData.name.trim();
     if (trimmedName === '') {
       alert('Please enter player name');
+      setIsSaving(false);
       return;
     }
-
-    setIsSaving(true);
 
     try {
       const latestPlayers = players;
       const latestMatches = matches;
       const photoURL = formData.picture;
 
+      let updatedPlayers: Player[];
+      let updatedMatches: Match[];
+
       if (editingId) {
-        const updated = latestPlayers.map((p) =>
+        const currentPlayer = latestPlayers.find((p) => p.id === editingId);
+        updatedMatches = currentPlayer && currentPlayer.name !== trimmedName
+          ? updatePlayerNameInMatches(latestMatches, currentPlayer.name, trimmedName)
+          : latestMatches;
+
+        updatedPlayers = latestPlayers.map((p) =>
           p.id === editingId
             ? { ...p, name: trimmedName, photoURL, status: formData.status ?? 'active' }
             : p
         );
-        setPlayers(updated);
-        const saved = await saveSharedAppData({ players: updated as SharedPlayer[], matches: latestMatches as SharedMatch[] });
-        setPlayers(saved.players as Player[]);
-        setMatches(saved.matches as Match[]);
-        setRefreshKey((prev) => prev + 1);
       } else {
         const newPlayer: Player = {
           id: Date.now().toString(),
@@ -133,17 +158,35 @@ export const Players: React.FC = () => {
           status: 'active',
         };
 
-        const updated = [...latestPlayers, newPlayer];
-        setPlayers(updated);
-        const saved = await saveSharedAppData({ players: updated as SharedPlayer[], matches: latestMatches as SharedMatch[] });
-        setPlayers(saved.players as Player[]);
-        setMatches(saved.matches as Match[]);
-        setRefreshKey((prev) => prev + 1);
+        updatedPlayers = [...latestPlayers, newPlayer];
+        updatedMatches = latestMatches;
       }
 
+      setPlayers(updatedPlayers);
       setEditingId(null);
       setFormData({ name: '', picture: undefined, status: 'active' });
       setIsModalOpen(false);
+
+      void saveSharedAppData({ players: updatedPlayers as SharedPlayer[], matches: updatedMatches as SharedMatch[] })
+        .then((saved) => {
+          setPlayers(saved.players as Player[]);
+          setMatches(saved.matches as Match[]);
+          setRefreshKey((prev) => prev + 1);
+        })
+        .catch((error) => {
+          console.error('Failed to save player', error);
+          const message = error instanceof Error ? error.message : 'Unknown error';
+          alert(`Unable to save player. Details: ${message}`);
+          setPlayers(latestPlayers);
+          setMatches(latestMatches);
+          setEditingId(editingId);
+          setFormData({ name: trimmedName, picture: photoURL, status: formData.status ?? 'active' });
+          setIsModalOpen(true);
+        });
+    } catch (error) {
+      console.error('Failed to save player', error);
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      alert(`Unable to save player. Details: ${message}`);
     } finally {
       setIsSaving(false);
     }
@@ -167,15 +210,37 @@ export const Players: React.FC = () => {
     }
   };
 
-  const handleDeletePlayer = (id: string) => {
+  const handleDeletePlayer = async (id: string) => {
     if (!confirm('Delete this player?')) return;
-    const latestMatches = matches;
-    setPlayers((prev) => {
-      const updated = prev.filter((p) => p.id !== id);
-      void saveSharedAppData({ players: updated as SharedPlayer[], matches: latestMatches as SharedMatch[] });
-      return updated;
-    });
+
+    try {
+      const latestMatches = matches;
+      const updated = players.filter((p) => p.id !== id);
+      setPlayers(updated);
+      const saved = await saveSharedAppData(
+        { players: updated as SharedPlayer[], matches: latestMatches as SharedMatch[] },
+        { deletedPlayerIds: [id] }
+      );
+      setPlayers(saved.players as Player[]);
+      setMatches(saved.matches as Match[]);
+      setRefreshKey((prev) => prev + 1);
+    } catch (error) {
+      console.error('Failed to delete player', error);
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      alert(`Unable to delete player. Details: ${message}`);
+    }
   };
+
+  const cardAccentClasses = [
+    'border-violet-200 bg-gradient-to-br from-violet-50 via-white to-fuchsia-100 shadow-[0_10px_30px_-12px_rgba(139,92,246,0.35)]',
+    'border-sky-200 bg-gradient-to-br from-sky-50 via-white to-cyan-100 shadow-[0_10px_30px_-12px_rgba(14,165,233,0.3)]',
+    'border-emerald-200 bg-gradient-to-br from-emerald-50 via-white to-lime-100 shadow-[0_10px_30px_-12px_rgba(16,185,129,0.3)]',
+    'border-amber-200 bg-gradient-to-br from-amber-50 via-white to-yellow-100 shadow-[0_10px_30px_-12px_rgba(245,158,11,0.28)]',
+    'border-rose-200 bg-gradient-to-br from-rose-50 via-white to-pink-100 shadow-[0_10px_30px_-12px_rgba(244,63,94,0.28)]',
+    'border-indigo-200 bg-gradient-to-br from-indigo-50 via-white to-blue-100 shadow-[0_10px_30px_-12px_rgba(99,102,241,0.3)]',
+    'border-cyan-200 bg-gradient-to-br from-cyan-50 via-white to-sky-100 shadow-[0_10px_30px_-12px_rgba(6,182,212,0.28)]',
+    'border-fuchsia-200 bg-gradient-to-br from-fuchsia-50 via-white to-purple-100 shadow-[0_10px_30px_-12px_rgba(217,70,239,0.28)]',
+  ];
 
   return (
     <div className="p-4 pb-24 md:ml-64 md:pb-4">
@@ -207,22 +272,24 @@ export const Players: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredPlayers.map((player) => (
-          <div
-            key={player.id}
-            className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-md"
-          >
+        {filteredPlayers.map((player, index) => {
+          const accentClass = cardAccentClasses[index % cardAccentClasses.length];
+          return (
+            <div
+              key={player.id}
+              className={`rounded-2xl border ${accentClass} p-6 ring-1 ring-slate-100 transition-all duration-200 hover:-translate-y-1 hover:shadow-[0_12px_40px_rgba(15,23,42,0.12)]`}
+            >
             <div className="mb-4 flex items-start justify-between">
               <div className="flex items-center gap-4">
                 {player.photoURL ? (
-                  <img src={player.photoURL} alt={player.name} className="h-14 w-14 rounded-full border-2 border-blue-100 object-cover" />
+                  <img src={player.photoURL} alt={player.name} className="h-14 w-14 rounded-full border-2 border-blue-200 object-cover shadow-sm" />
                 ) : (
-                  <div className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-gray-200 bg-gray-50">
+                  <div className="flex h-14 w-14 items-center justify-center rounded-full border-2 border-slate-200 bg-gradient-to-br from-slate-50 to-blue-50 shadow-sm">
                     <Users className="h-6 w-6 text-gray-400" />
                   </div>
                 )}
                 <div>
-                  <h3 className="text-lg font-semibold text-gray-900">{player.name}</h3>
+                  <h3 className="text-lg font-semibold text-slate-900">{player.name}</h3>
                   <div className="mt-1 flex gap-1">
                     {(player.recentResults ?? []).length > 0 ? (
                       (player.recentResults ?? []).map((result, index) => (
@@ -260,18 +327,19 @@ export const Players: React.FC = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-xl border border-green-100 bg-green-50 p-3">
-                <p className="text-2xl font-bold text-green-600">{player.wins}</p>
-                <p className="text-xs text-gray-600">Wins</p>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl border border-emerald-200 bg-gradient-to-br from-emerald-50 to-green-50 p-2.5 shadow-sm">
+                <p className="text-lg font-bold text-emerald-700">{player.wins}</p>
+                <p className="text-[11px] font-medium text-emerald-700/80">Wins</p>
               </div>
-              <div className="rounded-xl border border-red-100 bg-red-50 p-3">
-                <p className="text-2xl font-bold text-red-600">{player.losses}</p>
-                <p className="text-xs text-gray-600">Losses</p>
+              <div className="rounded-xl border border-rose-200 bg-gradient-to-br from-rose-50 to-red-50 p-2.5 shadow-sm">
+                <p className="text-lg font-bold text-rose-700">{player.losses}</p>
+                <p className="text-[11px] font-medium text-rose-700/80">Losses</p>
               </div>
             </div>
-          </div>
-        ))}
+            </div>
+          );
+        })}
         </div>
       )}
 
@@ -315,36 +383,37 @@ export const Players: React.FC = () => {
                   value={formData.name}
                   onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
                   placeholder="Enter player name"
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-600 focus:border-transparent"
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-600 focus:border-transparent disabled:bg-gray-100 disabled:cursor-not-allowed"
                   required
+                  disabled={isSaving}
                 />
               </div>
 
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">Photo (optional)</label>
                 <div className="space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-blue-300 bg-blue-50 px-3 py-4 text-center transition hover:border-blue-500 hover:bg-blue-100">
-                      <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        onChange={handleFileChange}
-                        className="sr-only"
-                      />
-                      <Camera className="mb-1 h-5 w-5 text-blue-600" />
-                      <span className="text-sm font-medium text-blue-700">Take photo</span>
-                    </label>
-                    <label className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-gray-300 bg-gray-50 px-3 py-4 text-center transition hover:border-gray-400 hover:bg-gray-100">
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleFileChange}
-                        className="sr-only"
-                      />
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (galleryInputRef.current) {
+                          galleryInputRef.current.value = '';
+                          galleryInputRef.current.click();
+                        }
+                      }}
+                      className="flex w-full cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-gray-300 bg-gray-50 px-3 py-4 text-center transition hover:border-gray-400 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={isSaving}
+                    >
                       <Users className="mb-1 h-5 w-5 text-gray-600" />
                       <span className="text-sm font-medium text-gray-700">Browse gallery</span>
-                    </label>
+                    </button>
+                    <input
+                      ref={galleryInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleFileChange}
+                      className="sr-only"
+                    />
                   </div>
                   {formData.picture && (
                     <div className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-3">
@@ -399,7 +468,8 @@ export const Players: React.FC = () => {
                     setFormData({ name: '', picture: undefined, status: 'active' });
                     setIsSaving(false);
                   }}
-                  className="flex-1 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
+                  className="flex-1 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+                  disabled={isSaving}
                 >
                   Cancel
                 </button>

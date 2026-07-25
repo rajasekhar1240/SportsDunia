@@ -9,6 +9,7 @@ export interface SharedPlayer {
   losses: number;
   photoURL?: string;
   status?: 'active' | 'inactive';
+  updatedAt?: string;
 }
 
 export interface SharedMatch {
@@ -20,168 +21,221 @@ export interface SharedMatch {
   date: string;
   venue?: string;
   status: 'in-progress' | 'completed';
+  updatedAt?: string;
 }
 
 export interface SharedAppData {
   players: SharedPlayer[];
   matches: SharedMatch[];
+  deletedPlayerIds?: string[];
+  deletedMatchIds?: string[];
 }
 
 const DOC_PATH = 'appData/shared';
-const STORAGE_KEY = 'sd_shared_app_data_v2';
 
-const clearLegacyStorage = () => {
-  try {
-    ['sd_players', 'sd_matches', 'sd_shared_app_data'].forEach((key) => localStorage.removeItem(key));
-  } catch (error) {
-    console.warn('Unable to clear stale local data', error);
-  }
+export const defaultPlayers: SharedPlayer[] = [];
+export const defaultMatches: SharedMatch[] = [];
+
+const sanitizePlayer = (player: Partial<SharedPlayer>): SharedPlayer => {
+  const sanitized: SharedPlayer = {
+    id: String(player.id ?? ''),
+    name: String(player.name ?? ''),
+    rating: Number(player.rating ?? 0),
+    wins: Number(player.wins ?? 0),
+    losses: Number(player.losses ?? 0),
+  };
+
+  if (player.photoURL) sanitized.photoURL = player.photoURL;
+  if (player.status) sanitized.status = player.status;
+  if (player.updatedAt) sanitized.updatedAt = player.updatedAt;
+
+  return sanitized;
 };
 
-const readStoredAppData = (): SharedAppData | null => {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SharedAppData> | undefined;
-    return {
-      players: normalizePlayers(parsed?.players),
-      matches: normalizeMatches(parsed?.matches),
-    };
-  } catch (error) {
-    console.warn('Unable to read cached shared app data', error);
-    return null;
-  }
+const sanitizeMatch = (match: Partial<SharedMatch>): SharedMatch => {
+  const sanitized: SharedMatch = {
+    id: String(match.id ?? ''),
+    player1: String(match.player1 ?? ''),
+    player2: String(match.player2 ?? ''),
+    date: String(match.date ?? ''),
+    status: (match.status as SharedMatch['status']) ?? 'in-progress',
+  };
+
+  if (match.score) sanitized.score = match.score;
+  if (match.winner) sanitized.winner = match.winner;
+  if (match.venue) sanitized.venue = match.venue;
+  if (match.updatedAt) sanitized.updatedAt = match.updatedAt;
+
+  return sanitized;
 };
 
-const writeStoredAppData = (data: SharedAppData) => {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  } catch (error) {
-    console.warn('Unable to cache shared app data', error);
-  }
+const normalizePlayers = (value: unknown): SharedPlayer[] => {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && 'id' in item))
+    .map((item) => sanitizePlayer(item as Partial<SharedPlayer>));
 };
 
-export const defaultPlayers: SharedPlayer[] = [
-  { id: '1', name: 'Rajesh Kumar', rating: 1850, wins: 15, losses: 5, status: 'active' },
-  { id: '2', name: 'Priya Singh', rating: 1780, wins: 12, losses: 8, status: 'active' },
-  { id: '3', name: 'Amit Patel', rating: 1920, wins: 18, losses: 3, status: 'active' },
-  { id: '4', name: 'Neha Gupta', rating: 1650, wins: 8, losses: 12, status: 'active' },
-];
+const normalizeMatches = (value: unknown): SharedMatch[] => {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && 'id' in item))
+    .map((item) => sanitizeMatch(item as Partial<SharedMatch>));
+};
 
-export const defaultMatches: SharedMatch[] = [
-  {
-    id: '1',
-    player1: 'Rajesh Kumar',
-    player2: 'Priya Singh',
-    winner: 'Rajesh Kumar',
-    date: '2026-06-28',
-    venue: 'Badminton Court A',
-    status: 'completed',
-  },
-  {
-    id: '2',
-    player1: 'Amit Patel',
-    player2: 'Neha Gupta',
-    date: '2026-06-29',
-    venue: 'Badminton Court B',
-    status: 'in-progress',
-  },
-];
+const normalizeStringArray = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string').filter(Boolean);
+};
+
+const normalizeSharedAppData = (value: Partial<SharedAppData> | undefined): SharedAppData => ({
+  players: normalizePlayers(value?.players),
+  matches: normalizeMatches(value?.matches),
+  deletedPlayerIds: normalizeStringArray(value?.deletedPlayerIds),
+  deletedMatchIds: normalizeStringArray(value?.deletedMatchIds),
+});
 
 export const createDefaultSharedAppData = (): SharedAppData => ({
   players: defaultPlayers,
   matches: defaultMatches,
 });
 
-const normalizePlayers = (value: unknown): SharedPlayer[] => {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is SharedPlayer => Boolean(item && typeof item === 'object' && 'id' in item));
+const mergeSharedAppData = (remote: SharedAppData, local: SharedAppData): SharedAppData => {
+  const deletedPlayerIds = Array.from(new Set([...(remote.deletedPlayerIds ?? []), ...(local.deletedPlayerIds ?? [])]));
+  const deletedMatchIds = Array.from(new Set([...(remote.deletedMatchIds ?? []), ...(local.deletedMatchIds ?? [])]));
+
+  const mergedPlayers = [...remote.players, ...local.players]
+    .filter((player, index, all) => all.findIndex((candidate) => candidate.id === player.id) === index)
+    .filter((player) => !deletedPlayerIds.includes(player.id))
+    .map((player) => {
+      const remotePlayer = remote.players.find((candidate) => candidate.id === player.id);
+      const localPlayer = local.players.find((candidate) => candidate.id === player.id);
+      if (!remotePlayer || !localPlayer) {
+        return player;
+      }
+
+      const remoteTimestamp = remotePlayer.updatedAt ?? '';
+      const localTimestamp = localPlayer.updatedAt ?? '';
+      return localTimestamp >= remoteTimestamp ? localPlayer : remotePlayer;
+    });
+
+  const mergedMatches = [...remote.matches, ...local.matches]
+    .filter((match, index, all) => all.findIndex((candidate) => candidate.id === match.id) === index)
+    .filter((match) => !deletedMatchIds.includes(match.id))
+    .map((match) => {
+      const remoteMatch = remote.matches.find((candidate) => candidate.id === match.id);
+      const localMatch = local.matches.find((candidate) => candidate.id === match.id);
+      if (!remoteMatch || !localMatch) {
+        return match;
+      }
+
+      const remoteTimestamp = remoteMatch.updatedAt ?? '';
+      const localTimestamp = localMatch.updatedAt ?? '';
+      return localTimestamp >= remoteTimestamp ? localMatch : remoteMatch;
+    });
+
+  return {
+    players: mergedPlayers,
+    matches: mergedMatches,
+    deletedPlayerIds,
+    deletedMatchIds,
+  };
 };
 
-const normalizeMatches = (value: unknown): SharedMatch[] => {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is SharedMatch => Boolean(item && typeof item === 'object' && 'id' in item));
-};
+const stampSharedAppData = (data: SharedAppData, timestamp: string): SharedAppData => ({
+  players: data.players.map((player) => sanitizePlayer({ ...player, updatedAt: player.updatedAt ?? timestamp })),
+  matches: data.matches.map((match) => sanitizeMatch({ ...match, updatedAt: match.updatedAt ?? timestamp })),
+  deletedPlayerIds: data.deletedPlayerIds ?? [],
+  deletedMatchIds: data.deletedMatchIds ?? [],
+});
 
-const refreshSharedAppDataFromFirestore = async (): Promise<SharedAppData | null> => {
-  if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' && !navigator.onLine) {
-    return null;
+const sanitizeForFirestore = <T>(value: T): T => {
+  if (value === null || value === undefined) {
+    return undefined as T;
   }
 
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => sanitizeForFirestore(item))
+      .filter((item) => item !== undefined) as unknown as T;
+  }
+
+  if (typeof value === 'object') {
+    const output: Record<string, unknown> = {};
+    Object.entries(value as Record<string, unknown>).forEach(([key, child]) => {
+      const cleaned = sanitizeForFirestore(child);
+      if (cleaned !== undefined) {
+        output[key] = cleaned;
+      }
+    });
+    return output as T;
+  }
+
+  return value;
+};
+
+const refreshSharedAppDataFromFirestore = async (): Promise<SharedAppData> => {
   try {
     const snapshot = await getDoc(doc(db, DOC_PATH));
     if (snapshot.exists()) {
-      const data = snapshot.data() as Partial<SharedAppData> | undefined;
-      const next = {
-        players: normalizePlayers(data?.players),
-        matches: normalizeMatches(data?.matches),
-      };
-      if (next.players.length > 0 || next.matches.length > 0) {
-        writeStoredAppData(next);
-        return next;
-      }
+      return normalizeSharedAppData(snapshot.data() as Partial<SharedAppData> | undefined);
     }
   } catch (error) {
     console.warn('Unable to load shared app data from Firestore', error);
   }
 
-  return null;
+  return createDefaultSharedAppData();
 };
 
 export const loadSharedAppData = async (): Promise<SharedAppData> => {
-  clearLegacyStorage();
-
-  const cached = readStoredAppData();
-  if (cached) {
-    void refreshSharedAppDataFromFirestore().catch((error) => {
-      console.warn('Background refresh failed', error);
-    });
-    return cached;
-  }
-
-  const fresh = await refreshSharedAppDataFromFirestore();
-  if (fresh) {
-    return fresh;
-  }
-
-  const defaults = createDefaultSharedAppData();
-  writeStoredAppData(defaults);
-  return defaults;
+  return refreshSharedAppDataFromFirestore();
 };
 
-export const saveSharedAppData = async (data: SharedAppData): Promise<SharedAppData> => {
-  const payload = {
-    players: data.players,
-    matches: data.matches,
-    updatedAt: new Date().toISOString(),
-  };
-
-  writeStoredAppData(data);
+export const saveSharedAppData = async (data: SharedAppData, options?: { deletedPlayerIds?: string[]; deletedMatchIds?: string[] }): Promise<SharedAppData> => {
+  const timestamp = new Date().toISOString();
+  const stampedLocalData = stampSharedAppData(
+    {
+      ...data,
+      deletedPlayerIds: options?.deletedPlayerIds ?? data.deletedPlayerIds ?? [],
+      deletedMatchIds: options?.deletedMatchIds ?? data.deletedMatchIds ?? [],
+    },
+    timestamp
+  );
 
   try {
     const ref = doc(db, DOC_PATH);
-    await setDoc(ref, payload, { merge: false });
-    return data;
+    const latestSnapshot = await getDoc(ref);
+    const latestData = latestSnapshot.exists()
+      ? normalizeSharedAppData(latestSnapshot.data() as Partial<SharedAppData> | undefined)
+      : createDefaultSharedAppData();
+
+    const mergedData = mergeSharedAppData(latestData, stampedLocalData);
+    const payload = sanitizeForFirestore({
+      players: mergedData.players,
+      matches: mergedData.matches,
+      updatedAt: timestamp,
+    });
+
+    await setDoc(ref, payload, { merge: true });
+    return mergedData;
   } catch (error) {
-    console.warn('Unable to save shared app data to Firestore', error);
-    return data;
+    console.error('Unable to save shared app data to Firestore', error);
+    throw error;
   }
 };
 
 export const subscribeToSharedAppData = (onNext: (data: SharedAppData) => void) => {
-  return onSnapshot(doc(db, DOC_PATH), (snapshot) => {
-    if (snapshot.exists()) {
-      const data = snapshot.data() as Partial<SharedAppData> | undefined;
-      const next = {
-        players: normalizePlayers(data?.players),
-        matches: normalizeMatches(data?.matches),
-      };
-      writeStoredAppData(next);
+  return onSnapshot(
+    doc(db, DOC_PATH),
+    (snapshot) => {
+      const next = snapshot.exists()
+        ? normalizeSharedAppData(snapshot.data() as Partial<SharedAppData> | undefined)
+        : createDefaultSharedAppData();
       onNext(next);
-      return;
+    },
+    (error) => {
+      console.warn('Unable to subscribe to shared app data', error);
+      onNext(createDefaultSharedAppData());
     }
-
-    const cached = readStoredAppData();
-    onNext(cached ?? createDefaultSharedAppData());
-  });
+  );
 };

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { TrendingUp } from 'lucide-react';
-import { loadSharedAppData, type SharedMatch, type SharedPlayer } from '@/lib/sharedData';
+import { subscribeToSharedAppData, type SharedMatch, type SharedPlayer } from '@/lib/sharedData';
 
 interface Match {
   player1: string;
@@ -30,13 +30,12 @@ export const Analytics: React.FC = () => {
   const [players, setPlayers] = useState<SharedPlayer[]>([]);
 
   useEffect(() => {
-    const syncData = async () => {
-      const data = await loadSharedAppData();
+    const unsubscribe = subscribeToSharedAppData((data) => {
       setMatches(data.matches as SharedMatch[]);
       setPlayers(data.players as SharedPlayer[]);
-    };
+    });
 
-    void syncData();
+    return () => unsubscribe();
   }, []);
 
   const analyticsData = useMemo(() => {
@@ -159,24 +158,13 @@ export const Analytics: React.FC = () => {
       });
   }, [matches, players]);
 
-  const completedMatches = matches.filter((match) => match.status === 'completed');
-  const completion = totalMatches ? Math.round((completedMatches.length / totalMatches) * 100) : 0;
-  const avgScore = completedMatches.length
-    ? Math.round(
-        completedMatches.reduce((sum, match) => {
-          const parsed = parseScore(match.score);
-          return parsed ? sum + parsed.a + parsed.b : sum;
-        }, 0) / completedMatches.length,
-      )
-    : 0;
-
   return (
     <div className="p-4 pb-24 md:ml-64 md:pb-4">
       {/* Header */}
       <div className="mb-8"></div>
 
       {/* Stats Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
         <div className="bg-gradient-to-br from-blue-500 to-blue-600 rounded-lg p-6 text-white shadow">
           <div className="text-3xl font-bold mb-1">{totalMatches}</div>
           <p className="text-blue-100">Total Matches</p>
@@ -185,14 +173,6 @@ export const Analytics: React.FC = () => {
           <div className="text-3xl font-bold mb-1">{uniquePlayers}</div>
           <p className="text-purple-100">Active Players</p>
         </div>
-        <div className="bg-gradient-to-br from-green-500 to-green-600 rounded-lg p-6 text-white shadow">
-          <div className="text-3xl font-bold mb-1">{avgScore}</div>
-          <p className="text-green-100">Avg Score</p>
-        </div>
-        <div className="bg-gradient-to-br from-yellow-500 to-yellow-600 rounded-lg p-6 text-white shadow">
-          <div className="text-3xl font-bold mb-1">{completion}%</div>
-          <p className="text-yellow-100">Completion</p>
-        </div>
       </div>
 
       {/* All Player Insights */}
@@ -200,7 +180,6 @@ export const Analytics: React.FC = () => {
         <div className="mb-5 flex items-center justify-between">
           <div>
             <h2 className="text-lg font-semibold text-gray-900">All Player Insights</h2>
-            <p className="text-sm text-gray-500">A quick view of each player&apos;s record, win rate, and recent form.</p>
           </div>
         </div>
 

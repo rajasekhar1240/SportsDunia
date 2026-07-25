@@ -26,8 +26,11 @@ export const Sidebar: React.FC = () => {
         isOpen ? 'translate-x-0' : ''
       }`}>
         <div className="p-6 border-b border-gray-700">
-          <h1 className="text-2xl font-bold">SportsDunia</h1>
-          <p className="text-gray-400 text-sm">Badminton Management</p>
+          <h1 className="text-2xl font-black tracking-wide">
+            <span className="bg-gradient-to-r from-cyan-400 via-blue-500 to-fuchsia-500 bg-clip-text text-transparent drop-shadow-[0_1px_2px_rgba(255,255,255,0.25)]">
+              SportsDunia
+            </span>
+          </h1>
         </div>
 
         <nav className="flex-1 p-4 space-y-2">

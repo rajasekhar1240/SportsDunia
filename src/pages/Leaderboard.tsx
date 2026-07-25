@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { loadSharedAppData, type SharedMatch } from '@/lib/sharedData';
+import { subscribeToSharedAppData, type SharedMatch } from '@/lib/sharedData';
 
 interface LeaderboardEntry {
   rank: number;
@@ -88,14 +88,13 @@ export const Leaderboard: React.FC = () => {
   const navigate = useNavigate();
 
   useEffect(() => {
-    const syncData = async () => {
-      setIsLoading(true);
-      const data = await loadSharedAppData();
+    setIsLoading(true);
+    const unsubscribe = subscribeToSharedAppData((data) => {
       setMatches(data.matches as SharedMatch[]);
       setIsLoading(false);
-    };
+    });
 
-    void syncData();
+    return () => unsubscribe();
   }, []);
 
   const formatDate = (date: Date) => date.toISOString().slice(0, 10);
